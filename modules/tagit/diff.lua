@@ -215,7 +215,7 @@ function M.show_commit(sha, root, mode_id)
   buffer._type = '*tagit: commit ' .. sha:sub(1, 9) .. '*'
   buffer['_tagit_sha'] = sha
   buffer['_tagit_root'] = root
-  buffer:set_lexer('diff')
+  buffer:set_lexer('tagit_diff')
   -- Split at the first diff line so the file list sits between commit info and the diff.
   local diff_pos = out:find('\ndiff ', 1, true)
   if diff_pos and files and files ~= '' then
