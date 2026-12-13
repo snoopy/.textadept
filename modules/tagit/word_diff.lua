@@ -37,7 +37,9 @@ events.connect(events.VIEW_NEW, function()
 end)
 -- Configure every view that already exists at load time, not just the focused one.
 pcall(function()
-  for _, v in pairs(_VIEWS) do setup_indicators(v) end
+  for _, v in pairs(_VIEWS) do
+    setup_indicators(v)
+  end
 end)
 
 -- Helpers --------------------------------------------------------------------

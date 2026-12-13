@@ -274,14 +274,15 @@ function M.run_interactive(args, root, env, on_done)
   -- Respect explicit configuration/ambient editors and otherwise use a no-op.
   -- A sequence editor falls back to the regular editor when only that is configured.
   local editor = M.editor or os.getenv('GIT_EDITOR')
-  local sequence_editor =
-    M.sequence_editor or os.getenv('GIT_SEQUENCE_EDITOR') or editor
+  local sequence_editor = M.sequence_editor or os.getenv('GIT_SEQUENCE_EDITOR') or editor
   local op_env = {
     GIT_EDITOR = editor or 'true',
     GIT_SEQUENCE_EDITOR = sequence_editor or 'true',
   }
   if env then
-    for k, v in pairs(env) do op_env[k] = tostring(v) end
+    for k, v in pairs(env) do
+      op_env[k] = tostring(v)
+    end
   end
   if OS == 'windows' then
     local parts = {}
@@ -591,10 +592,7 @@ end
 -- @param staged When true, returns the staged (index) diff; otherwise the working-tree diff.
 -- @param root Optional repository root.
 function M.file_diff(path, staged, root)
-  local args = '-c core.quotePath=false diff --no-color'
-    .. (staged and ' --cached' or '')
-    .. ' -- '
-    .. shquote(path)
+  local args = '-c core.quotePath=false diff --no-color' .. (staged and ' --cached' or '') .. ' -- ' .. shquote(path)
   local out = M.run(args, root)
   return out or ''
 end

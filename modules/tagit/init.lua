@@ -128,7 +128,12 @@ function M.reload()
   if
     not common.confirm(
       'Reload ' .. branch_name .. '?',
-      'Fetch from ' .. remote .. ' and hard reset ' .. branch_name .. ' to ' .. upstream
+      'Fetch from '
+        .. remote
+        .. ' and hard reset '
+        .. branch_name
+        .. ' to '
+        .. upstream
         .. '?\n\nThis will discard all local changes.',
       'Reload'
     )

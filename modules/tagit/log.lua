@@ -131,7 +131,11 @@ buf.on_refresh = function(b)
   local ref = b.data.ref
   local file_path = b.data.file_path
   local title
-  if ref then title = '*tagit: log (' .. ref .. ')*' else title = '*tagit: log*' end
+  if ref then
+    title = '*tagit: log (' .. ref .. ')*'
+  else
+    title = '*tagit: log*'
+  end
   if file_path then
     local leaf = file_path:match('[^/\\]+$') or file_path
     title = '*tagit: log (' .. (ref and ref .. ', ' or '') .. leaf .. ')*'
