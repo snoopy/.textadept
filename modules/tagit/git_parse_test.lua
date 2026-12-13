@@ -266,3 +266,99 @@ test('git.blame returns nil on git error', function()
   test.assert_equal(nil, result)
   test.assert(err, 'expected error message')
 end)
+
+-- git.log_commits ---------------------------------------------------------
+
+local SEP = string.char(31)
+
+-- Build `count` fake log lines with sequential hashes commit1..commitN.
+local function log_lines(count)
+  local lines = {}
+  for i = 1, count do
+    lines[#lines + 1] = table.concat({
+      'commit' .. i,
+      '2024-01-01 00:00',
+      i .. ' days ago',
+      'Author ' .. i,
+      'subject ' .. i,
+      ' (HEAD -> main)',
+    }, SEP)
+  end
+  return text(lines)
+end
+
+test('git.log_commits pages normal logs with --skip', function()
+  local args_seen
+  local _ <close> = test.mock(git, 'run', function(args)
+    args_seen = args
+    return log_lines(3), 0
+  end)
+  local result = git.log_commits({ root = '/fake/repo', limit = 2, offset = 4 })
+  test.assert(result, 'expected log page')
+  test.assert(args_seen:find('--skip=4', 1, true), 'expected --skip=4')
+  test.assert(args_seen:find('-n 3', 1, true), 'expected one extra row requested')
+  test.assert_equal(2, #result.rows)
+  test.assert_equal(true, result.has_more)
+  test.assert_equal('commit1', result.rows[1].sha)
+  test.assert_equal('2024-01-01 00:00', result.rows[1].date)
+  test.assert_equal('1 days ago', result.rows[1].rel)
+  test.assert_equal('Author 1', result.rows[1].author)
+  test.assert_equal('subject 1', result.rows[1].subject)
+  test.assert_equal('(HEAD -> main)', result.rows[1].refs)
+end)
+
+test('git.log_commits reports the end of history without an extra row', function()
+  local _ <close> = test.mock(git, 'run', function()
+    return log_lines(2), 0
+  end)
+  local result = git.log_commits({ root = '/fake/repo', limit = 2, offset = 0 })
+  test.assert(result, 'expected log page')
+  test.assert_equal(2, #result.rows)
+  test.assert_equal(false, result.has_more)
+end)
+
+test('git.log_commits pages file history by discarding a prefix', function()
+  local args_seen
+  local _ <close> = test.mock(git, 'run', function(args)
+    args_seen = args
+    return log_lines(5), 0
+  end)
+  local result = git.log_commits({
+    root = '/fake/repo',
+    limit = 2,
+    offset = 2,
+    ref = 'mybranch',
+    file_path = 'file.lua',
+  })
+  test.assert(result, 'expected log page')
+  test.assert(not args_seen:find('--skip=', 1, true), 'expected no --skip with --follow')
+  test.assert(args_seen:find('-n 5', 1, true), 'expected prefix-sized -n')
+  test.assert(args_seen:find('--follow --', 1, true), 'expected --follow path')
+  local ref_pos = args_seen:find('mybranch', 1, true)
+  local follow_pos = args_seen:find('--follow', 1, true)
+  test.assert(ref_pos and follow_pos and ref_pos < follow_pos, 'expected ref before path')
+  test.assert_equal(2, #result.rows)
+  test.assert_equal('commit3', result.rows[1].sha)
+  test.assert_equal('commit4', result.rows[2].sha)
+  test.assert_equal(true, result.has_more)
+end)
+
+test('git.log_commits detects the end of file history', function()
+  local _ <close> = test.mock(git, 'run', function()
+    return log_lines(4), 0
+  end)
+  local result = git.log_commits({ root = '/fake/repo', limit = 2, offset = 2, file_path = 'file.lua' })
+  test.assert(result, 'expected log page')
+  test.assert_equal(2, #result.rows)
+  test.assert_equal('commit3', result.rows[1].sha)
+  test.assert_equal(false, result.has_more)
+end)
+
+test('git.log_commits returns an error on git failure', function()
+  local _ <close> = test.mock(git, 'run', function()
+    return 'fatal: bad revision', 128
+  end)
+  local result, err = git.log_commits({ root = '/fake/repo' })
+  test.assert_equal(nil, result)
+  test.assert_equal('fatal: bad revision', err)
+end)

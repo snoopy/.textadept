@@ -1,5 +1,6 @@
--- The tagit log buffer: a read-only Textredux buffer listing recent commits, one per line,
--- with each field (hash, date, relative age, author, subject, refs) styled separately.
+-- The tagit log buffer: a read-only Textredux buffer listing commits one per line, with each field
+-- (hash, date, relative age, author, subject, refs) styled separately. Commits are shown one page at a time;
+-- `n`/`p` move to older/newer pages so the whole history can be browsed with bounded work.
 -- Selecting a commit opens its full diff.
 --
 -- The git format separates fields with a Unit Separator (0x1f) control byte rather than spaces, so fields containing spaces
@@ -17,9 +18,14 @@ local revert = require('tagit.revert')
 local transient = require('tagit.transient')
 
 local M = {
-  --- Maximum number of commits to display in the log buffer.
+  --- Number of commits to display per log page.
   max_commits = 200,
 }
+
+-- Effective page size, guarding against a non-positive configuration.
+local function page_size()
+  return math.max(1, M.max_commits or 200)
+end
 
 -- Per-field styles, derived from the theme's base styles.
 -- Defined on the style module (not as locals) so Textredux (re)activates them whenever a buffer is created.
@@ -30,9 +36,6 @@ reduxstyle.tagit_log_author = reduxstyle['function'] .. {}
 reduxstyle.tagit_log_refs = reduxstyle.type .. { bold = true }
 reduxstyle.tagit_log_dim = reduxstyle.nothing .. {}
 reduxstyle.tagit_log_error = reduxstyle.error .. {}
-
--- Field separator emitted by git's `%x1f` placeholder.
-local SEP = string.char(31)
 
 local buf = reduxbuffer.new('*tagit: log*')
 buf.data = {}
@@ -83,14 +86,49 @@ local function add_commit_line(b, hash, date, rel, author, subject, refs)
   end)
 end
 
+-- Render a page of parsed commits, recording the hash for each commit line.
+local function render_rows(b, rows)
+  b.data.hashes = {}
+  for _, row in ipairs(rows) do
+    b.data.hashes[#b.data.hashes + 1] = row.sha
+    add_commit_line(b, row.sha, row.date, row.rel, row.author, row.subject, row.refs)
+  end
+end
+
+-- Fetch the page starting at `offset`, returning a cacheable page table.
+local function fetch_page(b, offset)
+  local res, err = git.log_commits({
+    root = b.data.root,
+    limit = page_size(),
+    offset = offset,
+    ref = b.data.ref,
+    extra_args = b.data.extra_args,
+    file_path = b.data.file_path,
+  })
+  if not res then return nil, err end
+  return { root = b.data.root, offset = offset, rows = res.rows, has_more = res.has_more }
+end
+
+-- Report a failed fetch, dropping any stale cached page.
+local function log_error(b, err)
+  local msg = common.trim(err or '')
+  b.data.page = nil
+  b:add_text('git log failed' .. (msg ~= '' and ': ' .. msg or '') .. '\n', reduxstyle.tagit_log_error)
+end
+
 buf.on_refresh = function(b)
+  local prev_root = b.data.root
   b.data.root = common.root(b.origin_buffer)
   if not b.data.root then
     b:add_text('Not in a git repository.\n', reduxstyle.tagit_log_dim)
     return
   end
+  -- A different repository invalidates the page offset as well as the cache.
+  if prev_root ~= b.data.root then
+    b.data.page_offset = 0
+    b.data.page = nil
+  end
   local ref = b.data.ref
-  local extra_args = b.data.extra_args
   local file_path = b.data.file_path
   local title
   if ref then title = '*tagit: log (' .. ref .. ')*' else title = '*tagit: log*' end
@@ -99,50 +137,43 @@ buf.on_refresh = function(b)
     title = '*tagit: log (' .. (ref and ref .. ', ' or '') .. leaf .. ')*'
   end
   b:set_title(title)
-  -- stylua: ignore start
-  local fmt = 'format:%H'
-      .. SEP .. '%cd'
-      .. SEP .. '%cr'
-      .. SEP .. '%cn'
-      .. SEP .. '%s'
-      .. SEP .. '%d'
-  local ref_arg = ref and ' ' .. git.quote(ref) or ''
-  local extra_arg_str = extra_args and ' ' .. extra_args or ''
-  local file_arg = file_path and ' --follow -- ' .. git.quote(file_path) or ''
-  local out, code = git.run(
-      'log --date-order --date='
-      .. git.quote('format:%Y-%m-%d %H:%M')
-      .. ' --pretty='
-      .. git.quote(fmt)
-      .. extra_arg_str
-      .. ' -n ' .. M.max_commits
-      .. ref_arg
-      .. file_arg,
-      b.data.root
-  )
-  -- stylua: ignore end
-  if not out or code ~= 0 then
-    b:add_text('git log failed\n', reduxstyle.tagit_log_error)
-    return
-  end
-  b.data.hashes = {}
-  for l in out:gmatch('[^\n]+') do
-    if l ~= '' then
-      local fields = {}
-      for field in (l .. SEP):gmatch('(.-)' .. SEP) do
-        fields[#fields + 1] = field
-      end
-      local hash = fields[1]
-      if hash and hash ~= '' then
-        b.data.hashes[#b.data.hashes + 1] = hash
-        -- git prefixes `%d` with a space when refs are present; strip it.
-        local refs = (fields[6] or ''):gsub('^%s+', '')
-        add_commit_line(b, hash, fields[2] or '', fields[3] or '', fields[4] or '', fields[5] or '', refs)
+
+  local offset = b.data.page_offset or 0
+  local page = b.data.page
+  if not page or page.offset ~= offset or page.root ~= b.data.root then
+    local err
+    page, err = fetch_page(b, offset)
+    if not page then
+      log_error(b, err)
+      return
+    end
+    -- The history may have shrunk (e.g. after a reset); fall back to the newest page.
+    if #page.rows == 0 and offset > 0 then
+      offset = 0
+      page, err = fetch_page(b, 0)
+      if not page then
+        log_error(b, err)
+        return
       end
     end
+    b.data.page_offset = offset
+    b.data.page = page
   end
 
+  render_rows(b, page.rows)
+
+  local first = page.offset + 1
+  local last = page.offset + #page.rows
+  local range
+  if #page.rows == 0 then
+    range = 'no commits'
+  elseif page.has_more then
+    range = string.format('commits %d-%d; n next, p prev', first, last)
+  else
+    range = string.format('commits %d-%d; end of history', first, last)
+  end
   b:add_text('\n')
+  b:add_text('-- ' .. range .. ' --\n', reduxstyle.tagit_log_dim)
   b:add_text('Press ? for keybindings\n', reduxstyle.tagit_log_dim)
 
   -- Restore the caret to the previously focused line, or the top on first open.
@@ -151,11 +182,42 @@ buf.on_refresh = function(b)
   b:vc_home()
 end
 
--- Refresh while preserving the focused line.
+-- Refresh while preserving the focused line and page.
 local function refresh()
   if not buf:is_attached() then return end
   buf.data.want_line = buf:line_from_position(buf.current_pos)
+  buf.data.page = nil -- Refetch the current page.
   buf:refresh()
+end
+
+-- Show the page starting at `offset`, placing the caret at the top.
+local function goto_page(offset)
+  if not buf:is_attached() then return end
+  offset = math.max(0, offset)
+  if offset == (buf.data.page_offset or 0) then return end
+  buf.data.page_offset = offset
+  buf.data.page = nil
+  buf.data.want_line = nil
+  buf:refresh()
+end
+
+local function next_page()
+  local page = buf.data.page
+  if not page then return end
+  if not page.has_more then
+    ui.statusbar_text = 'End of history'
+    return
+  end
+  goto_page(page.offset + page_size())
+end
+
+local function prev_page()
+  local offset = buf.data.page_offset or 0
+  if offset == 0 then
+    ui.statusbar_text = 'At newest commits'
+    return
+  end
+  goto_page(offset - page_size())
 end
 
 -- Remember the caret line whenever leaving the log buffer, so it is restored when returning (e.g. after opening a
@@ -173,6 +235,8 @@ end
 
 bind('\n', 'Navigate', 'show commit') -- RET: bound by Textredux
 bind('g', 'Navigate', 'refresh', refresh)
+bind('n', 'Navigate', 'next page', next_page)
+bind('p', 'Navigate', 'previous page', prev_page)
 bind('q', 'Navigate', 'quit', function()
   buf:close()
 end)
@@ -270,6 +334,8 @@ M.buffer = buf
 function M.show(ref, extra_args, file_path)
   if ref ~= buf.data.ref or extra_args ~= buf.data.extra_args or file_path ~= buf.data.file_path then
     buf.data.want_line = nil
+    buf.data.page_offset = 0
+    buf.data.page = nil
   end
   buf.data.ref = ref or nil
   buf.data.extra_args = extra_args or nil

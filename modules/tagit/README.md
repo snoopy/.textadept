@@ -64,7 +64,7 @@ Each test file prepends the real `_USERHOME/modules/` path to `package.path` so 
 | `tagit.git.commit_date` | Date string/function for commits (see Configuration below) |
 | `tagit.git.editor` | Editor command for commands that open an editor (see Configuration below) |
 | `tagit.git.sequence_editor` | Editor command for interactive rebase todo lists (see Configuration below) |
-| `tagit.log_module.max_commits` | Max commits shown in log buffer (default 200) |
+| `tagit.log_module.max_commits` | Commits shown per log page (default 200) |
 | `tagit.status_module.refresh()` | Refresh the status buffer programmatically |
 
 ## Key Bindings
@@ -72,9 +72,11 @@ Each test file prepends the real `_USERHOME/modules/` path to `package.path` so 
 All tagit buffers show their complete keybindings in an on-screen help overlay by pressing `?`. This is the primary reference — the overlay is always up-to-date with the code.
 
 - **Status buffer** (`tagit.status()`): staging, navigation, conflict resolution, command menus
-- **Log buffer** (`tagit.log()`): cherry-pick, rebase interactive here, revert
+- **Log buffer** (`tagit.log()`): cherry-pick, rebase interactive here, revert, page through history
 - **Branch list** (`tagit.branch_list()`): switch, rename, set/unset upstream, delete, toggle remote view, show log
 - **Stash list** (`tagit.stash_list()`): apply, pop, drop, show diff
+
+The log buffer shows one page of `max_commits` commits at a time: `n` loads the next (older) page and `p` the previous (newer) one. This keeps rendering and memory bounded even for repositories with very large histories.
 
 ### Transient Menus
 

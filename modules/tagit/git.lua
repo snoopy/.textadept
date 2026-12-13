@@ -498,6 +498,80 @@ function M.recent_commits(count, root)
 end
 
 ---
+-- Returns one page of commits for the log buffer.
+-- Normal logs page with `--skip`; file histories cannot
+-- (git applies `--skip` before `--follow` rename simplification),
+-- so they fetch the prefix up to the requested offset and discard it here instead.
+-- @param opts A table with `root`, `limit` (page size), and `offset` (commits to skip),
+-- plus optional `ref`, `extra_args` (pre-quoted log filters), and `file_path` (enables `--follow`).
+-- @return `{ rows = { { sha, date, rel, author, subject, refs }, ... }, has_more = boolean }`,
+-- or nil plus an error message.
+function M.log_commits(opts)
+  opts = opts or {}
+  local root = opts.root or M.root()
+  if not root then return nil, 'not a git repository' end
+  local limit = opts.limit or 200
+  local offset = opts.offset or 0
+  local file_path = opts.file_path
+  local SEP = string.char(31)
+  -- stylua: ignore start
+  local fmt = 'format:%H'
+      .. SEP .. '%cd'
+      .. SEP .. '%cr'
+      .. SEP .. '%cn'
+      .. SEP .. '%s'
+      .. SEP .. '%d'
+  -- stylua: ignore end
+  local args = 'log --date-order --date='
+    .. shquote('format:%Y-%m-%d %H:%M')
+    .. ' --pretty='
+    .. shquote(fmt)
+    .. (opts.extra_args and ' ' .. opts.extra_args or '')
+  if file_path then
+    -- Ask for one extra row beyond the page so `has_more` is exact.
+    args = args .. ' -n ' .. (offset + limit + 1)
+    if opts.ref then args = args .. ' ' .. shquote(opts.ref) end
+    args = args .. ' --follow -- ' .. shquote(file_path)
+  else
+    args = args .. ' -n ' .. (limit + 1) .. ' --skip=' .. offset
+    if opts.ref then args = args .. ' ' .. shquote(opts.ref) end
+  end
+  local out, code = M.run(args, root)
+  if not out or code ~= 0 then return nil, out or 'git log failed' end
+
+  local skip = file_path and offset or 0
+  local rows = {}
+  local seen = 0
+  for line in out:gmatch('[^\n]+') do
+    if line ~= '' then
+      local fields = {}
+      for field in (line .. SEP):gmatch('(.-)' .. SEP) do
+        fields[#fields + 1] = field
+      end
+      local sha = fields[1]
+      if sha and sha ~= '' then
+        seen = seen + 1
+        -- Keep at most limit + 1 rows; the extra row only signals `has_more`.
+        if seen > skip and #rows <= limit then
+          rows[#rows + 1] = {
+            sha = sha,
+            date = fields[2] or '',
+            rel = fields[3] or '',
+            author = fields[4] or '',
+            subject = fields[5] or '',
+            -- git prefixes `%d` with a space when refs are present; strip it.
+            refs = (fields[6] or ''):gsub('^%s+', ''),
+          }
+        end
+      end
+    end
+  end
+  local has_more = #rows > limit
+  if has_more then rows[#rows] = nil end
+  return { rows = rows, has_more = has_more }
+end
+
+---
 -- Returns the current stash entries as a list of `{ ref, subject }` tables.
 function M.stashes(root)
   local SEP = string.char(31)
